@@ -91,6 +91,32 @@ def temporal(row):
 
 
 @dataclass(frozen=True, slots=True)
+class DamageRequest:
+    """同一册书里的一处破损，沿用整单入口但携带自身规格与需纸张数。"""
+    ref: str
+    query: str
+    sheets: int
+    material_specs: dict
+
+    @classmethod
+    def parse(cls, item, shared_query, shared_facts):
+        if not isinstance(item, dict):
+            raise ContractError('invalid_damage', 'each damage entry must be an object')
+        unknown = item.keys() - {'ref', 'query', 'facts', 'sheets'}
+        if unknown:
+            raise ContractError('unknown_damage_field', min(unknown))
+        reference = key(item.get('ref'), 'damage.ref')
+        if not isinstance(shared_facts, dict):
+            raise ContractError('invalid_facts', 'facts must be an object')
+        spot_facts = item.get('facts', {})
+        if not isinstance(spot_facts, dict):
+            raise ContractError('invalid_facts', 'damage facts must be an object')
+        merged = validate_request_filters({**shared_facts, **spot_facts})
+        return cls(reference, text(item.get('query', shared_query), 'query', 480),
+                   integer(item.get('sheets'), 'damage.sheets', 1, 10_000), merged)
+
+
+@dataclass(frozen=True, slots=True)
 class PaperInquiry:
     query: str
     at: int
@@ -99,10 +125,11 @@ class PaperInquiry:
     limit: int
     material_specs: dict
     thread: str | None
+    damages: tuple[DamageRequest, ...] = ()
 
     @classmethod
     def parse(cls, raw, actor=None):
-        unknown = raw.keys() - {'query', 'at', 'actor', 'scope', 'limit', 'facts', 'thread'}
+        unknown = raw.keys() - {'query', 'at', 'actor', 'scope', 'limit', 'facts', 'thread', 'damages'}
         if unknown:
             raise ContractError('unknown_request_field', min(unknown))
         material_specs = raw.get('facts', {})
@@ -111,15 +138,37 @@ class PaperInquiry:
         claimed_actor = raw.get('actor', actor or 'operator')
         if actor is not None and claimed_actor != actor:
             raise ContractError('actor_mismatch', 'the request actor is determined by the gateway')
+        query = text(raw.get('query'), 'query', 480)
+        damages = parse_damages(raw.get('damages'), query, material_specs)
         return cls(
-            text(raw.get('query'), 'query', 480),
+            query,
             instant(raw.get('at', int(time.time())), 'at'),
             key(claimed_actor, 'actor'),
             key(raw.get('scope', 'desk'), 'scope'),
             integer(raw.get('limit', 5), 'limit', 1, 20),
             validate_request_filters(material_specs),
             key(raw['thread'], 'thread') if raw.get('thread') is not None else None,
+            damages,
         )
+
+    @property
+    def is_volume_order(self):
+        return bool(self.damages)
+
+
+def parse_damages(raw, shared_query, shared_facts):
+    if raw is None:
+        return ()
+    if not isinstance(raw, list) or not 1 <= len(raw) <= 20:
+        raise ContractError('invalid_damages', 'damages must be a list of 1 to 20 entries')
+    parsed, seen = [], set()
+    for item in raw:
+        damage = DamageRequest.parse(item, shared_query, shared_facts)
+        if damage.ref in seen:
+            raise ContractError('duplicate_damage_ref', damage.ref)
+        seen.add(damage.ref)
+        parsed.append(damage)
+    return tuple(parsed)
 
 
 @dataclass(frozen=True, slots=True)
@@ -158,6 +207,9 @@ class RestorationReview:
     withdrawn: set[str] = field(default_factory=set)
     supplier_trace: dict = field(default_factory=dict)
     order_lines: list[dict] = field(default_factory=list)
+    damage_reviews: dict = field(default_factory=dict)
+    volume_allocation: dict = field(default_factory=dict)
+    skip_delivery: bool = False
 
     def __post_init__(self):
         self.fiber_terms = self.fiber_terms or terms(self.demand.query)
@@ -168,6 +220,9 @@ class RestorationReview:
 
     def ordered(self):
         return sorted(self.eligible_sheets.values(), key=lambda entry: (-entry.score, entry.ref))
+
+    def add_damage_review(self, damage, review):
+        self.damage_reviews[damage.ref] = review
 
 
 def active(row, at):

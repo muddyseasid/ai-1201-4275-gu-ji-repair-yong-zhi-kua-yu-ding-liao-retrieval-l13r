@@ -1,3 +1,5 @@
+from dataclasses import replace
+
 from .journal import MaterialRegister
 from .schema import ContractError, PaperInquiry, RestorationReview, boolean, checksum, encode, instant, integer, key, text
 
@@ -105,6 +107,15 @@ class PaperDesk:
             accepted[label] = dict(before=len(original),after=len(replacement))
         return accepted, rejections, pointers
 
+    def run_pipeline(self, db, source, frame):
+        for module in ORDER:
+            profile, digest, rows = source.get(module.STAGE, (0, '', []))
+            frame.inventory_profiles[module.STAGE] = {'version': profile, 'digest': digest[:16]}
+            if module is INVENTORY:
+                fiber_alias_graph.prepare(frame, source.get(fiber_alias_graph.STAGE, (0, '', []))[2])
+                frame.indexed = self.journal.find_refs(db, module.STAGE, profile, frame.fiber_terms)
+            module.evaluate(frame, rows)
+
     def lookup(self, raw, actor=None):
         demand = PaperInquiry.parse(raw, actor)
         with self.journal.transaction(change=True) as db:
@@ -113,19 +124,46 @@ class PaperDesk:
             frame = RestorationReview(demand, previous_order=self.journal.remembered(db, demand),
                           withdrawn=self.journal.withdrawal_refs(db))
 
-            for module in ORDER:
-                profile, digest, rows = source.get(module.STAGE, (0, '', []))
-                frame.inventory_profiles[module.STAGE] = {'version': profile, 'digest': digest[:16]}
-                if module is INVENTORY:
-                    fiber_alias_graph.prepare(frame, source.get(fiber_alias_graph.STAGE, (0, '', []))[2])
-                    frame.indexed = self.journal.find_refs(db, module.STAGE, profile, frame.fiber_terms)
-                module.evaluate(frame, rows)
+            if demand.is_volume_order:
+                # 同一册的多处破损各自隔离检索、各自套用自身规格，再在交付阶段共享库存分配。
+                for damage in demand.damages:
+                    spot_demand = replace(demand, query=damage.query, material_specs=damage.material_specs)
+                    review = RestorationReview(spot_demand, withdrawn=set(frame.withdrawn), skip_delivery=True)
+                    self.run_pipeline(db, source, review)
+                    frame.add_damage_review(damage, review)
+
+            self.run_pipeline(db, source, frame)
             exposure = self.journal.record_lookup(db, demand, revision, frame.supplier_trace.get('remember'),
                                                   len(frame.order_lines), frame.supplier_trace.pop('allocation', None))
         for private_field in ('remember',):
             frame.supplier_trace.pop(private_field, None)
-        return {'revision': revision, 'request': exposure, 'profiles': frame.inventory_profiles, 'result': frame.order_lines,
-                'context': frame.supplier_trace, 'reasons': dict(sorted(frame.rejected_sheets.items()))}
+        answer = {'revision': revision, 'request': exposure, 'profiles': frame.inventory_profiles,
+                  'result': frame.order_lines, 'context': frame.supplier_trace,
+                  'reasons': dict(sorted(frame.rejected_sheets.items()))}
+        if demand.is_volume_order:
+            answer['volume'] = self.volume_report(frame)
+        return answer
+
+    def volume_report(self, frame):
+        allocation = frame.volume_allocation
+        spots = []
+        for damage in frame.demand.damages:
+            review = frame.damage_reviews.get(damage.ref)
+            ranked = [packet['ref'] for packet in frame.order_lines if packet.get('damage_ref') == damage.ref]
+            spots.append({
+                'ref': damage.ref,
+                'query': damage.query,
+                'needed_sheets': damage.sheets,
+                'candidate_count': len(review.eligible_sheets) if review is not None else 0,
+                'assigned': ranked[0] if ranked else None,
+            })
+        return {
+            'status': allocation.get('status'),
+            'damages': spots,
+            'stock_caps': allocation.get('caps', {}),
+            'allocated': allocation.get('used', {}),
+            'shortages': allocation.get('shortages', []),
+        }
 
     def feedback(self, raw, actor=None):
         raise ContractError('unsupported_feedback', 'this workflow does not allocate exposures')

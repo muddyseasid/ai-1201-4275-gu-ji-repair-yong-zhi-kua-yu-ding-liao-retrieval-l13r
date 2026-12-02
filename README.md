@@ -14,6 +14,8 @@ PYTHONPATH=src python3 -m repairpaper order-stock sample_data/request.json
 PYTHONPATH=src python3 -m repairpaper status
 ```
 
+同一册多处破损出一张整册订料单时，在请求体加 `damages`（每项含 `ref`、`sheets` 与可选 `query`、`facts`）。各处分张写入同一纸批的总量受 `stock_sheets` 上限约束；任一处缺纸则整单缓签，补足后用同一请求重查。样例见 `sample_data/volume_request.json`。
+
 `demo` 在临时库跑完初始发布、增量、降级、回滚和复查。`seed`、`publish`、`order-stock` 与 `status` 则共享 `--db` 所指的 SQLite 台账，进程重启可继续使用。首次样本发布的预期版本为 0；同一个导入命令可以重复执行。
 
 ## 本机 API

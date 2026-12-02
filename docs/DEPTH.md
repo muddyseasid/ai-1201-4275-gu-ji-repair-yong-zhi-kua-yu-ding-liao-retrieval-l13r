@@ -25,3 +25,7 @@
 | TRAP-14 | 同一批内重复业务键被一并隔离。 | `src/repairpaper/bilingual_pulp/service.py` | `tests/test_bilingual_pulp.py::TestBusinessRules::test_reject_duplicate_references` |
 | TRAP-20 | 存在环时只保留已经确定的最短合法路径。 | `src/repairpaper/fiber_alias_graph/transitions.py` | `tests/test_fiber_alias_graph.py::TestBusinessRules::test_transfer_cycle` |
 | TRAP-36 | 封顶等于下限时计算有效余量，禁止除零。 | `src/repairpaper/paper_tolerances/decisions.py` | `tests/test_paper_tolerances.py::TestBusinessRules::test_degenerate_capacity_range` |
+| TRAP-61 | 整册多处破损争用同一纸批时，共享库存上限不得被各处分张之和突破。 | `src/repairpaper/conservation_order/allocation.py` | `tests/test_volume_allocation.py::TestAllocationEngine::test_total_sheets_never_break_a_lot_cap` |
+| TRAP-62 | 争用下保住一个首选、另一处退到自身次选，名次向量取字典序最优，与穷举一致。 | `src/repairpaper/conservation_order/allocation.py` | `tests/test_volume_allocation.py::TestAllocationEngine::test_matches_brute_force_across_random_instances` |
+| TRAP-63 | 任一处无合规候选或共享库存不足时整单缓签、不写订料行，补足后按现库存重查签发。 | `src/repairpaper/conservation_order/service.py` | `tests/test_volume_allocation.py::TestWholeVolumeDesk::test_any_shortage_holds_and_emits_no_lines` |
+| TRAP-64 | 处级规格只约束本处候选，不在多处破损之间串用。 | `src/repairpaper/desk.py` | `tests/test_volume_allocation.py::TestWholeVolumeDesk::test_per_spot_specs_restrict_its_own_candidates` |

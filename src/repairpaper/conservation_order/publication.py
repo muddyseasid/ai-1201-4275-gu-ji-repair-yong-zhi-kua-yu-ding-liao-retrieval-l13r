@@ -1,38 +1,51 @@
-from collections import Counter, defaultdict
-from heapq import heappop, heappush
+from collections import defaultdict
 from .contracts import outlet
 
-def select_representatives(frame, versions):
-    settings = outlet(frame,versions)
+
+def rank_candidates(frame, settings):
+    """按发布门槛过滤、分组并排序，返回每个候选的结果包，不写整单结论。
+
+    排序仍反映补纸与原纸的匹配程度：替代路径越短、克重余量越大、证据分越高越靠前，
+    同分按记录号兜底。分组容量与最低证据分沿用现行发布设置。
+    """
     by_group = defaultdict(list)
     for ref, model in tuple(frame.eligible_sheets.items()):
         if model.score < settings.min_score:
             frame.reject(ref, 'below_evidence_floor')
             continue
-        evidence = result_record(model,frame)
-        if validate_proof(evidence,frame):
-            by_group[model.group].append((model,evidence))
+        evidence = result_record(model, frame)
+        if validate_proof(evidence, frame):
+            by_group[model.group].append((model, evidence))
         else:
-            frame.reject(ref,'publication_evidence_missing')
+            frame.reject(ref, 'publication_evidence_missing')
     candidates = []
     for group, packets in by_group.items():
-        packets.sort(key=lambda pair: operational_priority(pair[0],frame))
+        packets.sort(key=lambda pair: operational_priority(pair[0], frame))
         extras = packets[settings.group_cap:]
-        for model,_ in extras:
-            frame.reject(model.ref,'publication_group_limit')
+        for model, _ in extras:
+            frame.reject(model.ref, 'publication_group_limit')
         candidates.extend(packets[:settings.group_cap])
     primary = settings.fields.get('mandatory_group')
-    candidates.sort(key=lambda pair: (primary is not None and pair[0].group!=primary, operational_priority(pair[0],frame)))
-    delivered = [packet for _,packet in candidates[:frame.demand.limit]]
-    if len(delivered) < settings.fields.get('minimum_choices',0) or (primary and not any(x['group']==primary for x in delivered)):
+    candidates.sort(key=lambda pair: (primary is not None and pair[0].group != primary,
+                                      operational_priority(pair[0], frame)))
+    return candidates[: frame.demand.limit]
+
+
+def select_representatives(frame, versions):
+    settings = outlet(frame, versions)
+    candidates = rank_candidates(frame, settings)
+    delivered = [packet for _, packet in candidates]
+    if len(delivered) < settings.fields.get('minimum_choices', 0) or (
+        settings.fields.get('mandatory_group')
+        and not any(x['group'] == settings.fields['mandatory_group'] for x in delivered)
+    ):
         frame.rejected_sheets['coverage_below_publication_minimum'] += 1
-    return finalize(frame,settings,delivered)
+    return finalize(frame, settings, delivered)
 
 
 def operational_priority(option, frame):
-    at = frame.demand.at
-    request = frame.demand.material_specs
-    return (len(option.material_specs.get('transfer_path', ())), -option.material_specs.get('operating_slack', 0), -option.score, option.ref)
+    return (len(option.material_specs.get('transfer_path', ())), -option.material_specs.get('operating_slack', 0),
+            -option.score, option.ref)
 
 
 def finalize(frame, proof, delivered):
@@ -48,7 +61,9 @@ RESULT_KEYS = ('transfer_path', 'operating_slack', 'eligibility', 'edition_stamp
 
 def result_record(entry, frame):
     record = entry.deliver(RESULT_KEYS)
-    record['supplier_line'] = {'sheet_code': entry.ref, 'fiber': entry.material_specs.get('pulp_code'), 'grain': entry.material_specs.get('grain'), 'source_edges': entry.material_specs.get('transfer_path', [])}
+    record['supplier_line'] = {'sheet_code': entry.ref, 'fiber': entry.material_specs.get('pulp_code'),
+                               'grain': entry.material_specs.get('grain'),
+                               'source_edges': entry.material_specs.get('transfer_path', [])}
     return record
 
 
@@ -76,7 +91,7 @@ def validate_proof(packet, frame):
         if len(sheet['source_edges']) != len(set(sheet['source_edges'])):
             return False
         packet['purchase_request'] = {'catalogue_fiber': line, 'grain': sheet['grain'],
-                                       'cross_match': bool(sheet['source_edges']), 'material': sheet['sheet_code']}
+                                      'cross_match': bool(sheet['source_edges']), 'material': sheet['sheet_code']}
     return True
 
 
